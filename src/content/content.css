@@ -421,6 +421,8 @@ ruby {
   align-items: center;
   gap: var(--space-1);
   margin-top: var(--space-3);
+  /* Keep the focus outline above the fade at the bottom of the card. */
+  scroll-margin-block: var(--space-4);
 }
 
 .more .icon {

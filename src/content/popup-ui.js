@@ -57,6 +57,14 @@
     return h("button", { class: className, title: label, "aria-label": label, onClick }, icon(name));
   }
 
+  // Keep the accessible name of a toggle stable. Its tooltip can describe the next action.
+  function setPressed(button, active, activeClass, tooltip) {
+    button.title = tooltip;
+    button.classList.toggle(activeClass, active);
+    button.setAttribute("aria-pressed", String(active));
+    return button;
+  }
+
   // The word with furigana over its kanji when a reading is known.
   function withFurigana(word, reading) {
     return furigana.segments(word, reading).map(({ text, rt }) => (rt ? h("ruby", {}, text, h("rt", {}, rt)) : text));
@@ -425,7 +433,11 @@
     setSaved(saved) {
       if (!this.state?.result) return;
       this.state.saved = Boolean(saved);
-      if (!this.state.editing) this.render();
+      if (this.state.editing) return;
+      const button = this.card.querySelector(".save");
+      if (!button) return this.render();
+      this.renderSaveButton(button);
+      this.updateHints();
     }
 
     // Saves the word (with the card's edits) or removes it from the saved words.
@@ -433,12 +445,10 @@
       const s = this.state;
       if (s?.kind !== "word" || s.status !== "ready" || s.saved === null) return;
       const card = this.getCard();
-      s.saved = !s.saved;
-      this.render();
+      this.setSaved(!s.saved);
       (s.saved ? this.handlers.onSave(card) : this.handlers.onUnsave(card)).catch(() => {
         if (this.state !== s) return;
-        s.saved = !s.saved;
-        this.render();
+        this.setSaved(!s.saved);
       });
     }
 
@@ -508,7 +518,12 @@
     toggleExpanded() {
       if (this.state?.status !== "ready" || this.state.editing) return;
       this.expanded = !this.expanded;
-      this.render();
+      const button = this.card.querySelector(".more");
+      // M can also be pressed from the sentence, whose button will be rebuilt.
+      if (!button || this.shadow.activeElement?.closest(".sentence-block") || !this.renderMoreToggle(button)) return this.render();
+      this.card.querySelector(".details").replaceWith(this.renderDetails());
+      this.updateHints();
+      if (this.shadow.activeElement === button) button.scrollIntoView({ block: "nearest" });
     }
 
     // The sentence translation starts hidden, so the sentence can be tried first.
@@ -591,29 +606,36 @@
                 ? this.renderEditor()
                 : this.renderResult();
       const footer = s.kind === "word" && s.status === "ready" && (this.options.anki ? this.renderFooter() : this.renderHints());
+      // Late results can replace a focused toggle. Show translation becomes Copy.
+      const focused = this.shadow.activeElement;
+      const restore = [".save", ".pin", ".more", ".sentence-block button"].find((selector) => focused?.matches(selector));
       this.card.replaceChildren(...[...body, footer].flat().filter((child) => child != null && child !== false));
       this.position();
+      if (restore) this.card.querySelector(restore)?.focus();
     }
 
     closeButton() {
       return iconButton("close", "Close (Esc)", () => this.close());
     }
 
+    renderPinButton(button) {
+      const label = "Pin the card here: it stays open and in place while you read";
+      return setPressed(
+        button ?? iconButton("pin", label, () => this.togglePin(), "icon-button pin"),
+        Boolean(this.pinned),
+        "pinned",
+        this.pinned ? "Unpin: the card follows the text again" : label,
+      );
+    }
+
     // The header row, which also moves the card: Back (in a bubble's word), the title, Pin and Close.
     renderHeader(...title) {
-      const pin = iconButton(
-        "pin",
-        this.pinned ? "Unpin: the card follows the text again" : "Pin the card here: it stays open and in place while you read",
-        () => this.togglePin(),
-        this.pinned ? "icon-button pin pinned" : "icon-button pin",
-      );
-      pin.setAttribute("aria-pressed", String(Boolean(this.pinned)));
       return h(
         "div",
         { class: "header", title: "Drag to move the card" },
         this.back && iconButton("back", "Back to the speech bubble (Backspace)", () => this.goBack()),
         h("div", { class: "title" }, title),
-        pin,
+        this.renderPinButton(),
         this.closeButton(),
       );
     }
@@ -668,26 +690,33 @@
         this.renderBaseForm(),
         translation && h("div", { class: "translation" }, h("span", {}, translation), translation !== "—" && this.copyButton(translation, "Copy the translation")),
         this.state.detailsLoading && h("div", { class: "skeleton compact", "aria-label": "Loading definitions…", role: "status" }, h("span", { class: "bar" }), h("span", { class: "bar short" })),
-        this.expanded ? this.renderDefinitionChoices() : this.renderSelectedDefinitions(),
-        this.renderSentence(),
-        this.expanded && [this.renderKanji(), this.renderExamples(), this.renderWarnings()],
+        this.renderDetails(),
         this.renderMoreToggle(),
         this.renderLink(),
       ];
     }
 
     // ☆ / ★: keeps the word on the Saved words page, with Anki or without.
-    renderSaveButton() {
+    renderSaveButton(button) {
       const { saved } = this.state;
       if (saved === null) return null;
-      const button = iconButton(
-        "star",
-        saved ? "Saved: click to remove it from your saved words (S)" : "Save the word (S)",
-        () => this.toggleSave(),
-        saved ? "icon-button save saved" : "icon-button save",
+      const label = "Save the word (S)";
+      return setPressed(
+        button ?? iconButton("star", label, () => this.toggleSave(), "icon-button save"),
+        saved,
+        "saved",
+        saved ? "Saved: click to remove it from your saved words (S)" : label,
       );
-      button.setAttribute("aria-pressed", String(saved));
-      return button;
+    }
+
+    renderDetails() {
+      return h(
+        "div",
+        { class: "details", id: "word-details" },
+        this.expanded ? this.renderDefinitionChoices() : this.renderSelectedDefinitions(),
+        this.renderSentence(),
+        this.expanded && [this.renderKanji(), this.renderExamples(), this.renderWarnings()],
+      );
     }
 
     // The word with furigana: the dictionary's reading, or else the one guessed for the word alone.
@@ -701,6 +730,11 @@
       const { link } = this.state.context;
       if (!/^https?:/i.test(link ?? "")) return null;
       return h("a", { class: "open-link", href: link, target: "_blank", rel: "noopener noreferrer" }, "Open link ↗");
+    }
+
+    updateHints() {
+      this.card.querySelector(".hints")?.replaceWith(this.renderHints());
+      this.position();
     }
 
     // Keyboard hints for the card without Anki, which has no other footer.
@@ -894,7 +928,7 @@
     }
 
     // "More: 3 definitions · kanji · 2 examples", only when there is something more to show.
-    renderMoreToggle() {
+    renderMoreToggle(button) {
       const { result, selectedDefinitions, detailsLoading } = this.state;
       if (detailsLoading) return null;
       const otherDefinitions = result.definitions.length - selectedDefinitions.size;
@@ -903,13 +937,18 @@
         result.kanji.length > 0 && "kanji",
         result.examples.length > 0 && `${result.examples.length} example${result.examples.length === 1 ? "" : "s"}`,
       ].filter(Boolean);
+      // Keep the choices reachable after ticking the last definition.
+      if (!parts.length && this.options.anki && result.definitions.length > 1) parts.push("choose definitions");
       if (!this.expanded && !parts.length) return null;
-      return h(
+      const more = button ?? h(
         "button",
-        { class: "more", "aria-expanded": String(this.expanded), title: "Show more or less (M)", onClick: () => this.toggleExpanded() },
-        h("span", {}, this.expanded ? "Less" : `More: ${parts.join(" · ")}`),
+        { class: "more", "aria-controls": "word-details", title: "Show more or less (M)", onClick: () => this.toggleExpanded() },
+        h("span"),
         icon("chevron"),
       );
+      more.querySelector("span").textContent = this.expanded ? "Less" : `More: ${parts.join(" · ")}`;
+      more.setAttribute("aria-expanded", String(this.expanded));
+      return more;
     }
 
     // Failures worth knowing about, e.g. a wrong DeepL key. Timeouts (Tatoeba is often slow) are
@@ -1071,7 +1110,12 @@
     // Back to its place next to the selection.
     unpin() {
       this.pinned = null;
-      this.render();
+      this.updatePin();
+    }
+
+    updatePin() {
+      this.renderPinButton(this.card.querySelector(".pin"));
+      this.position();
     }
 
     // Pins the card where it is now, or lets it follow the text again.
@@ -1079,7 +1123,7 @@
       if (this.pinned) return this.unpin();
       const { left, top } = this.card.getBoundingClientRect();
       this.pinned = { left, top };
-      this.render();
+      this.updatePin();
     }
 
     // Places the card where the user dragged it, or else below the selection (above it if there
